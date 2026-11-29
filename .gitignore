@@ -1,0 +1,37 @@
+# Credentials and local configuration
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+secrets.toml
+
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Downloaded, uploaded, converted, or generated media and reports
+downloads/
+tmp/
+temp/
+*.wav
+*.mp3
+*.m4a
+*.mp4
+*.webm
+*.mov
+*.pdf
+reports/
+output/
+
+# Local vector databases and model caches
+vector_db/
+chroma_db/
+.cache/
+cache/
+models/
+*.sqlite3
