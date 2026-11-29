@@ -48,7 +48,6 @@ def _send_to_sarvam(piece_path: str, api_key: str) -> str:
 
     if not response.ok:
         print(f"\n❌ Sarvam returned {response.status_code}")
-        print(f"Response body: {response.text}\n")
         response.raise_for_status()
 
     return response.json().get("transcript", "")

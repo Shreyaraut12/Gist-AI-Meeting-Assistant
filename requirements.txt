@@ -6,7 +6,9 @@ torch==2.14.1+cpu
 openai-whisper==20250625
 
 # Audio/video handling
-yt-dlp==2026.10.21
+yt-dlp[default]==2026.10.21
+# Official Deno binary distributed as a cross-platform Python wheel.
+deno>=2.3,<3
 pydub==0.25.1
 ffmpeg-python==0.2.0
 
@@ -25,3 +27,5 @@ langchain-huggingface==1.2.3
 sentence-transformers==6.3.0
 transformers==5.20.2
 numpy<3
+# Streamlit Community Cloud currently has a pyarrow 25.0.1 compatibility issue.
+pyarrow<25

@@ -18,10 +18,13 @@ from core.summarize import summarize, generate_title
 from core.extractor import extract_action_items, extract_key_decisions, extract_questions
 from core.rag_engine import build_rag_chain, ask_question
 from core.llm import explain_groq_error
+from core.usage_limiter import get_usage_limiter
 
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 MAX_ANALYSES_PER_SESSION = 3
 MAX_CHAT_QUESTIONS_PER_SESSION = 10
+MAX_ANALYSES_PER_DAY = 20
+MAX_CHAT_QUESTIONS_PER_DAY = 100
 
 # ─── Page config ────────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -249,6 +252,8 @@ if run_btn:
         status_slot.error("Paste a YouTube link or a file path first.")
     elif st.session_state.analysis_attempts >= MAX_ANALYSES_PER_SESSION:
         status_slot.error("This session has reached its meeting analysis limit. Please try again later.")
+    elif not get_usage_limiter().consume("analysis", MAX_ANALYSES_PER_DAY):
+        status_slot.error("Today's shared analysis limit has been reached. Please try again tomorrow.")
     else:
         st.session_state.analysis_attempts += 1
         st.session_state.result = None
@@ -330,7 +335,15 @@ if run_btn:
                     cached.get("source") == source_key
                     and cached.get("language") == language
                 ):
-                    st.error("Could not download or process this YouTube video. Check the link, or upload an audio/video file instead.")
+                    error_text = str(e).lower()
+                    if "403" in error_text or "forbidden" in error_text:
+                        st.error(
+                            "YouTube refused the download request (HTTP 403). This can happen when "
+                            "YouTube blocks requests from the hosting server, even when the video "
+                            "is public. Try again later or upload an audio/video file instead."
+                        )
+                    else:
+                        st.error("Could not download or process this YouTube video. Check the link, or upload an audio/video file instead.")
                 else:
                     st.error(explain_groq_error(e))
                 if cached.get("source") == source_key and cached.get("language") == language:
@@ -415,6 +428,8 @@ if r:
             elif ask_btn and user_input.strip():
                 if st.session_state.chat_questions >= MAX_CHAT_QUESTIONS_PER_SESSION:
                     st.warning("This session has reached its chat question limit. Please try again later.")
+                elif not get_usage_limiter().consume("chat", MAX_CHAT_QUESTIONS_PER_DAY):
+                    st.warning("Today's shared chat limit has been reached. Please try again tomorrow.")
                 else:
                     st.session_state.chat_questions += 1
                     question = user_input.strip()

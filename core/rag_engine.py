@@ -47,9 +47,9 @@ Context from meeting transcript:
     return rag_chain
 
 
-def load_rag_chain():
-    vector_store = load_vector_store()
-    retriver = get_retriever()
+def load_rag_chain(session_id: str = "local"):
+    vector_store = load_vector_store(session_id=session_id)
+    retriver = get_retriever(vector_store)
 
     llm = get_llm()
     prompt = ChatPromptTemplate.from_messages([
@@ -83,7 +83,5 @@ Context from meeting transcript:
 
 
 def ask_question(rag_chain, question:str) -> str:
-    print(f"Question : {question}")
     answer = rag_chain.invoke(question)
-    print(f"answer :{answer}")
     return answer

@@ -24,6 +24,11 @@ temp/
 *.mp4
 *.webm
 *.mov
+*.mkv
+*.avi
+*.aac
+*.flac
+*.ogg
 *.pdf
 reports/
 output/
@@ -34,4 +39,7 @@ chroma_db/
 .cache/
 cache/
 models/
+huggingface/
+torch_cache/
+transformers_cache/
 *.sqlite3
