@@ -9,6 +9,7 @@ Gist turns a meeting recording or YouTube link into a transcript, a concise summ
 - Uses Groq for meeting titles, map-reduce summaries, action items, decisions, open questions, and chat.
 - Builds a per-session Chroma index with CPU Hugging Face embeddings.
 - Accepts YouTube links or uploaded audio/video files.
+- Falls back to publicly available YouTube captions when audio download fails, and accepts pasted transcripts.
 - Limits media to 100 MB and 30 minutes and removes temporary media after transcription.
 
 ## Architecture
@@ -18,6 +19,8 @@ Gist turns a meeting recording or YouTube link into a transcript, a concise summ
 ## Tech stack
 
 Python, Streamlit, PyTorch, OpenAI Whisper, Sarvam AI, Groq, LangChain LCEL, ChromaDB, Hugging Face Sentence Transformers, yt-dlp, pydub, and FFmpeg.
+
+YouTube audio uses `yt-dlp[default]` (including yt-dlp-ejs) and Deno. If audio download fails, Gist attempts to fetch publicly available captions with `youtube-transcript-api`; this fallback uses an undocumented YouTube web-client endpoint and is not guaranteed to work, especially from cloud hosting IPs. No cookies or proxy services are configured. Users can upload a recording or paste a transcript if YouTube blocks the app.
 
 ## Local setup
 
@@ -62,5 +65,6 @@ On Linux/macOS, create the virtual environment with `python3.12 -m venv .venv`, 
 - Meeting media is limited to 100 MB and 30 minutes. Temporary media is removed after transcription. Chroma indexes are in memory and are isolated per Streamlit session; they do not survive a server restart.
 - Per-session limits allow three analysis attempts and ten chat questions. Shared in-memory caps allow twenty analyses and one hundred chat questions per app process per UTC day. The shared caps reset if Community Cloud restarts the process, and there is no login or durable abuse prevention; public deployments should not be treated as a secure or durable service.
 - YouTube may restrict automated downloads or particular videos. Upload the recording if a YouTube download fails.
+- Caption retrieval uses the third-party `youtube-transcript-api` package. Its maintainers note that YouTube blocks many cloud-provider IPs and that the endpoint it uses is undocumented, so caption fallback may also fail on Community Cloud. In that case, upload audio/video or paste the transcript.
 - Groq and Sarvam have their own quotas and availability limits. Their APIs may reject requests when an account reaches its applicable limits.
 - Community Cloud has limited RAM and CPU. Very long, noisy, or high-resolution media may still fail despite the app's limits.

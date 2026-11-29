@@ -1,7 +1,9 @@
 from pathlib import Path
 import logging
+import re
 import shutil
 import subprocess
+from urllib.parse import parse_qs, urlparse
 
 import yt_dlp
 import ffmpeg
@@ -126,6 +128,36 @@ class _RedactingYtDlpLogger:
 
     def error(self, message):
         logger.error("yt-dlp: %s", self._safe_message(message))
+
+
+def youtube_video_id(url: str) -> str:
+    """Extract a video ID from common YouTube URL forms without logging the URL."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host == "youtu.be":
+        candidate = parsed.path.strip("/").split("/")[0]
+    elif host == "youtube.com" or host.endswith(".youtube.com"):
+        if parsed.path == "/watch":
+            candidate = parse_qs(parsed.query).get("v", [""])[0]
+        else:
+            parts = [part for part in parsed.path.split("/") if part]
+            candidate = parts[1] if len(parts) > 1 and parts[0] in {"shorts", "embed", "live"} else ""
+    else:
+        candidate = ""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", candidate):
+        raise ValueError("That YouTube link does not contain a valid video ID.")
+    return candidate
+
+
+def fetch_youtube_captions(url: str, language: str = "english") -> str:
+    """Fetch publicly available captions; this does not authenticate or bypass restrictions."""
+    from youtube_transcript_api import YouTubeTranscriptApi
+
+    preferred_languages = ["hi", "en"] if language.lower() == "hinglish" else ["en", "hi"]
+    fetched = YouTubeTranscriptApi().fetch(
+        youtube_video_id(url), languages=preferred_languages
+    )
+    return " ".join(snippet.text.strip() for snippet in fetched if snippet.text.strip()).strip()
 
 
 def convert_to_wav(input_path: str | Path, output_dir: str | Path) -> str:

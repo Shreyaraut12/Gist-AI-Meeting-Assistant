@@ -9,6 +9,7 @@ openai-whisper==20250625
 yt-dlp[default]==2026.10.21
 # Official Deno binary distributed as a cross-platform Python wheel.
 deno>=2.3,<3
+youtube-transcript-api==1.2.5
 pydub==0.25.1
 ffmpeg-python==0.2.0
 

@@ -1,5 +1,6 @@
 import html
 import hashlib
+import logging
 import re
 import tempfile
 import time
@@ -12,13 +13,15 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from utils.audio_processor import process_input
+from utils.audio_processor import fetch_youtube_captions, process_input
 from core.transcriber import transcribe_all
 from core.summarize import summarize, generate_title
 from core.extractor import extract_action_items, extract_key_decisions, extract_questions
 from core.rag_engine import build_rag_chain, ask_question
 from core.llm import explain_groq_error
 from core.usage_limiter import get_usage_limiter
+
+logger = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 MAX_ANALYSES_PER_SESSION = 3
@@ -232,6 +235,12 @@ uploaded_file = st.file_uploader(
     type=["mp3", "wav", "m4a", "mp4", "mpeg", "mpga", "webm", "mov"],
     help="Maximum 100 MB and 30 minutes. You can also paste a YouTube link above.",
 )
+direct_transcript = st.text_area(
+    "Or paste a transcript",
+    placeholder="Paste an existing meeting transcript to generate insights without audio processing.",
+    help="When provided, the pasted transcript is used instead of the link or uploaded file.",
+    height=110,
+)
 
 progress_slot = st.empty()
 status_slot = st.empty()
@@ -242,11 +251,15 @@ if run_btn:
         hashlib.sha256(uploaded_file.getbuffer()).hexdigest()
         if uploaded_file is not None else ""
     )
+    direct_transcript = direct_transcript.strip()
     source_key = (
-        f"upload:{uploaded_file.name}:{uploaded_file.size}:{upload_hash}"
-        if uploaded_file is not None else source.strip()
+        f"text:{hashlib.sha256(direct_transcript.encode('utf-8')).hexdigest()}"
+        if direct_transcript else (
+            f"upload:{uploaded_file.name}:{uploaded_file.size}:{upload_hash}"
+            if uploaded_file is not None else source.strip()
+        )
     )
-    if uploaded_file is not None and uploaded_file.size > MAX_UPLOAD_BYTES:
+    if not direct_transcript and uploaded_file is not None and uploaded_file.size > MAX_UPLOAD_BYTES:
         status_slot.error("Uploads must be 100 MB or smaller.")
     elif not source_key:
         status_slot.error("Paste a YouTube link or a file path first.")
@@ -268,27 +281,62 @@ if run_btn:
             cached = st.session_state.get("transcript_cache", {})
             if cached.get("source") == source_key and cached.get("language") == language:
                 transcript = cached["transcript"]
+                transcript_source = cached.get("transcript_source", "Whisper")
                 update_step("audio", "done")
                 update_step("transcript", "done")
             else:
-                with tempfile.TemporaryDirectory(prefix="gist-") as working_dir:
-                    if uploaded_file is not None:
-                        safe_name = Path(uploaded_file.name.replace("\\", "/")).name
-                        media_path = Path(working_dir) / safe_name
-                        media_path.write_bytes(uploaded_file.getbuffer())
-                        media_source = str(media_path)
-                    else:
-                        media_source = source.strip()
-
-                    update_step("audio", "active")
-                    chunks = process_input(media_source, output_dir=working_dir)
+                if direct_transcript:
+                    transcript = direct_transcript
+                    transcript_source = "Pasted transcript"
                     update_step("audio", "done")
-                    update_step("transcript", "active")
-                    transcript = transcribe_all(chunks, language)
-                st.session_state.transcript_cache = {
-                    "source": source_key, "language": language, "transcript": transcript
-                }
-                update_step("transcript", "done")
+                    update_step("transcript", "done")
+                else:
+                    with tempfile.TemporaryDirectory(prefix="gist-") as working_dir:
+                        if uploaded_file is not None:
+                            safe_name = Path(uploaded_file.name.replace("\\", "/")).name
+                            media_path = Path(working_dir) / safe_name
+                            media_path.write_bytes(uploaded_file.getbuffer())
+                            media_source = str(media_path)
+                        else:
+                            media_source = source.strip()
+
+                        update_step("audio", "active")
+                        try:
+                            chunks = process_input(media_source, output_dir=working_dir)
+                        except Exception as download_error:
+                            if not media_source.startswith(("http://", "https://")):
+                                raise
+                            try:
+                                transcript = fetch_youtube_captions(media_source, language)
+                            except Exception as caption_error:
+                                raise ValueError(
+                                    "YouTube audio download and public caption retrieval both failed. "
+                                    "YouTube may block requests from this cloud host, or this video may "
+                                    "not have accessible captions. Please upload an audio/video file "
+                                    "or paste a transcript."
+                                ) from caption_error
+                            if not transcript:
+                                raise ValueError(
+                                    "YouTube audio download failed and no usable public captions were "
+                                    "returned. Please upload an audio/video file or paste a transcript."
+                                ) from download_error
+                            transcript_source = "YouTube captions"
+                            logger.info("YouTube caption fallback succeeded")
+                            update_step("audio", "done")
+                            update_step("transcript", "done")
+                        else:
+                            update_step("audio", "done")
+                            update_step("transcript", "active")
+                            transcript = transcribe_all(chunks, language)
+                            transcript_source = "Sarvam AI" if language.lower() == "hinglish" else "Whisper"
+                            update_step("transcript", "done")
+            # Cache immediately after transcription so downstream API failures never lose it.
+            st.session_state.transcript_cache = {
+                "source": source_key,
+                "language": language,
+                "transcript": transcript,
+                "transcript_source": transcript_source,
+            }
 
             update_step("title", "active")
             title = generate_title(transcript)
@@ -313,6 +361,7 @@ if run_btn:
             st.session_state.result = {
                 "title": title,
                 "transcript": transcript,
+                "transcript_source": transcript_source,
                 "summary": summary,
                 "action_items": action_items,
                 "key_decisions": decisions,
@@ -335,15 +384,7 @@ if run_btn:
                     cached.get("source") == source_key
                     and cached.get("language") == language
                 ):
-                    error_text = str(e).lower()
-                    if "403" in error_text or "forbidden" in error_text:
-                        st.error(
-                            "YouTube refused the download request (HTTP 403). This can happen when "
-                            "YouTube blocks requests from the hosting server, even when the video "
-                            "is public. Try again later or upload an audio/video file instead."
-                        )
-                    else:
-                        st.error("Could not download or process this YouTube video. Check the link, or upload an audio/video file instead.")
+                    st.error(str(e))
                 else:
                     st.error(explain_groq_error(e))
                 if cached.get("source") == source_key and cached.get("language") == language:
@@ -362,6 +403,7 @@ if r:
             f'<div class="page-title">{esc(r["title"])}</div>',
             unsafe_allow_html=True,
         )
+        st.caption(f"Transcript source: {r.get('transcript_source', 'Whisper')}")
     with h_right:
         st.download_button(
             "Download transcript", r["transcript"],
