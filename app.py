@@ -14,6 +14,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from utils.audio_processor import fetch_youtube_captions, process_input
+from core.supadata import fetch_supadata_transcript, SupadataError
+from core.settings import get_setting
 from core.transcriber import transcribe_all
 from core.summarize import summarize, generate_title
 from core.extractor import extract_action_items, extract_key_decisions, extract_questions
@@ -300,36 +302,58 @@ if run_btn:
                         else:
                             media_source = source.strip()
 
-                        update_step("audio", "active")
-                        try:
-                            chunks = process_input(media_source, output_dir=working_dir)
-                        except Exception as download_error:
-                            if not media_source.startswith(("http://", "https://")):
-                                raise
-                            try:
-                                transcript = fetch_youtube_captions(media_source, language)
-                            except Exception as caption_error:
-                                raise ValueError(
-                                    "YouTube audio download and public caption retrieval both failed. "
-                                    "YouTube may block requests from this cloud host, or this video may "
-                                    "not have accessible captions. Please upload an audio/video file "
-                                    "or paste a transcript."
-                                ) from caption_error
-                            if not transcript:
-                                raise ValueError(
-                                    "YouTube audio download failed and no usable public captions were "
-                                    "returned. Please upload an audio/video file or paste a transcript."
-                                ) from download_error
-                            transcript_source = "YouTube captions"
-                            logger.info("YouTube caption fallback succeeded")
-                            update_step("audio", "done")
-                            update_step("transcript", "done")
-                        else:
+                        is_youtube = media_source.startswith(("http://", "https://"))
+                        supadata_error = None
+                        transcript = ""
+                        # Supadata native mode is preferred whenever configured, and only
+                        # retrieves existing captions. Local installs without a key retain
+                        # the original yt-dlp/Whisper-first behavior.
+                        if is_youtube and get_setting("SUPADATA_API_KEY"):
                             update_step("audio", "done")
                             update_step("transcript", "active")
-                            transcript = transcribe_all(chunks, language)
-                            transcript_source = "Sarvam AI" if language.lower() == "hinglish" else "Whisper"
+                            try:
+                                transcript = fetch_supadata_transcript(media_source, language)
+                                transcript_source = "Supadata captions"
+                                logger.info("Supadata caption retrieval succeeded")
+                            except SupadataError as exc:
+                                supadata_error = exc
+                                logger.warning("Supadata caption retrieval failed: %s", exc)
+
+                        if transcript:
                             update_step("transcript", "done")
+                        else:
+                            update_step("audio", "active")
+                            try:
+                                chunks = process_input(media_source, output_dir=working_dir)
+                            except Exception as download_error:
+                                if not is_youtube:
+                                    raise
+                                try:
+                                    transcript = fetch_youtube_captions(media_source, language)
+                                except Exception as caption_error:
+                                    detail = f" Supadata: {supadata_error}" if supadata_error else ""
+                                    raise ValueError(
+                                        "YouTube audio download and public caption retrieval both failed. "
+                                        "YouTube may block requests from this cloud host, or this video may "
+                                        "not have accessible captions. Configure SUPADATA_API_KEY for "
+                                        "Supadata caption retrieval, upload a recording, or paste a transcript."
+                                        + detail
+                                    ) from caption_error
+                                if not transcript:
+                                    raise ValueError(
+                                        "YouTube audio download failed and no usable public captions were "
+                                        "returned. Please upload audio/video or paste the transcript."
+                                    ) from download_error
+                                transcript_source = "YouTube captions"
+                                logger.info("YouTube caption fallback succeeded")
+                                update_step("audio", "done")
+                                update_step("transcript", "done")
+                            else:
+                                update_step("audio", "done")
+                                update_step("transcript", "active")
+                                transcript = transcribe_all(chunks, language)
+                                transcript_source = "Sarvam AI" if language.lower() == "hinglish" else "Whisper"
+                                update_step("transcript", "done")
             # Cache immediately after transcription so downstream API failures never lose it.
             st.session_state.transcript_cache = {
                 "source": source_key,

@@ -3,6 +3,7 @@ import logging
 import re
 import shutil
 import subprocess
+from importlib.metadata import PackageNotFoundError, version
 from urllib.parse import parse_qs, urlparse
 
 import yt_dlp
@@ -98,6 +99,11 @@ def _version(command: list[str]) -> str:
 
 def _log_media_tool_versions(deno_path: str | None) -> None:
     logger.info("Media tools: yt-dlp=%s", yt_dlp.version.__version__)
+    try:
+        ejs_version = version("yt-dlp-ejs")
+    except PackageNotFoundError:
+        ejs_version = "not installed"
+    logger.info("Media tools: yt-dlp-ejs=%s", ejs_version)
     logger.info("Media tools: FFmpeg=%s", _version(["ffmpeg", "-version"]))
     logger.info(
         "Media tools: JavaScript runtime=%s",

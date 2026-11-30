@@ -9,7 +9,7 @@ Gist turns a meeting recording or YouTube link into a transcript, a concise summ
 - Uses Groq for meeting titles, map-reduce summaries, action items, decisions, open questions, and chat.
 - Builds a per-session Chroma index with CPU Hugging Face embeddings.
 - Accepts YouTube links or uploaded audio/video files.
-- Falls back to publicly available YouTube captions when audio download fails, and accepts pasted transcripts.
+- Retrieves existing public YouTube captions through Supadata first when `SUPADATA_API_KEY` is configured, then preserves the local yt-dlp/Whisper and public-caption fallbacks. Pasted transcripts remain supported.
 - Limits media to 100 MB and 30 minutes and removes temporary media after transcription.
 
 ## Architecture
@@ -20,7 +20,7 @@ Gist turns a meeting recording or YouTube link into a transcript, a concise summ
 
 Python, Streamlit, PyTorch, OpenAI Whisper, Sarvam AI, Groq, LangChain LCEL, ChromaDB, Hugging Face Sentence Transformers, yt-dlp, pydub, and FFmpeg.
 
-YouTube audio uses `yt-dlp[default]` (including yt-dlp-ejs) and Deno. If audio download fails, Gist attempts to fetch publicly available captions with `youtube-transcript-api`; this fallback uses an undocumented YouTube web-client endpoint and is not guaranteed to work, especially from cloud hosting IPs. No cookies or proxy services are configured. Users can upload a recording or paste a transcript if YouTube blocks the app.
+YouTube audio uses `yt-dlp[default]` (including yt-dlp-ejs) and Deno for local runs and as a fallback. When `SUPADATA_API_KEY` is configured, YouTube links first use Supadata's documented transcript endpoint in `native` mode, which retrieves existing captions only and does not trigger AI transcription. Caption segments are retained with timestamps when returned. If no key is configured, the app keeps its yt-dlp/Whisper-first behavior and tries `youtube-transcript-api` captions if download fails. Supadata transcript results are cached in memory for 24 hours (up to 256 entries), and the app caps actual Supadata retrieval requests at 20 per process per UTC day. These in-memory controls reset when Streamlit Community Cloud restarts.
 
 ## Local setup
 
@@ -34,6 +34,8 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
 Put real keys in `.env` (never commit it). Groq is required for analysis and chat. Sarvam is required only for Hinglish transcription. To use the smaller Whisper model locally, uncomment `WHISPER_MODEL=small` in `.env`; without it, the app uses `base`.
+
+For YouTube caption retrieval on Streamlit Community Cloud, create a Supadata API key and set `SUPADATA_API_KEY` in `.env` or Streamlit Secrets. The app requests `mode=native` so videos without existing captions do not automatically start paid AI transcription. Supadata supports the requested language where available and reports the language returned; if it is unavailable, its API may return another available caption language.
 
 Run the app:
 
@@ -53,18 +55,21 @@ On Linux/macOS, create the virtual environment with `python3.12 -m venv .venv`, 
    ```toml
    GROQ_API_KEY = "your-groq-api-key"
    SARVAM_API_KEY = "your-sarvam-api-key"
+   SUPADATA_API_KEY = "your-supadata-api-key"
    ```
 
    `SARVAM_API_KEY` is needed only for Hinglish transcription. Do not put secrets in source code or commit a `secrets.toml` file.
 
 5. Community Cloud installs Python packages from `requirements.txt` and Linux packages from `packages.txt`. `app.py` is the app entry point.
 
+To check Supadata retrieval independently, set `SUPADATA_API_KEY` in the environment (or `.env`) and run `python test_supadata.py "https://www.youtube.com/watch?v=VIDEO_ID"`. The script only requests existing captions and prints transcript text; it never prints credentials.
+
 ## Deployment limits and privacy
 
 - Whisper and the embedding model run on CPU. The first request downloads model weights; cold starts and longer meetings can be slow on free resources.
 - Meeting media is limited to 100 MB and 30 minutes. Temporary media is removed after transcription. Chroma indexes are in memory and are isolated per Streamlit session; they do not survive a server restart.
 - Per-session limits allow three analysis attempts and ten chat questions. Shared in-memory caps allow twenty analyses and one hundred chat questions per app process per UTC day. The shared caps reset if Community Cloud restarts the process, and there is no login or durable abuse prevention; public deployments should not be treated as a secure or durable service.
-- YouTube may restrict automated downloads or particular videos. Upload the recording if a YouTube download fails.
-- Caption retrieval uses the third-party `youtube-transcript-api` package. Its maintainers note that YouTube blocks many cloud-provider IPs and that the endpoint it uses is undocumented, so caption fallback may also fail on Community Cloud. In that case, upload audio/video or paste the transcript.
+- YouTube and Supadata may restrict particular videos; Supadata can process only publicly accessible content that you are authorized to access and process. It cannot retrieve captions where none exist in native mode. If Supadata captions are unavailable, the app falls back to the existing audio/Whisper and `youtube-transcript-api` paths; if those are also blocked, paste a transcript or upload audio/video.
+- Supadata API keys, free-tier credit availability, and provider rate limits are managed by Supadata. The app's 20-request daily cap and transcript cache are in-memory safeguards, not durable abuse prevention; both reset after a process restart. The native endpoint costs one credit per successful existing transcript according to Supadata's current pricing; verify current plan quotas in its dashboard.
 - Groq and Sarvam have their own quotas and availability limits. Their APIs may reject requests when an account reaches its applicable limits.
 - Community Cloud has limited RAM and CPU. Very long, noisy, or high-resolution media may still fail despite the app's limits.
