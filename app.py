@@ -22,6 +22,7 @@ from core.extractor import extract_action_items, extract_key_decisions, extract_
 from core.rag_engine import build_rag_chain, ask_question
 from core.llm import explain_groq_error
 from core.usage_limiter import get_usage_limiter
+from core.pdf_export import build_pdf, make_filename
 
 logger = logging.getLogger(__name__)
 
@@ -141,7 +142,11 @@ header[data-testid="stHeader"], [data-testid="stSidebar"], [data-testid="collaps
 .msg .who { font-size: 0.7rem; font-weight: 700; color: var(--muted); margin-bottom: 0.2rem; }
 .bubble { max-width: 88%; padding: 0.6rem 0.85rem; border-radius: 12px; font-size: 0.88rem; line-height: 1.55; color: var(--text); }
 .msg.user .bubble { background: var(--accent-soft); border: 1px solid rgba(255,106,61,.22); border-bottom-right-radius: 4px; }
-.msg.bot .bubble  { background: var(--card-2); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+[class*="st-key-chat-answer-"] { width: 88%; background: var(--card-2); border: 1px solid var(--line); border-radius: 12px; border-bottom-left-radius: 4px; padding: 0.6rem 0.85rem; margin-bottom: 0.75rem; color: var(--text); }
+[class*="st-key-chat-answer-"] table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+[class*="st-key-chat-answer-"] th { color: var(--accent); text-align: left; border-bottom: 1px solid var(--line); padding: 0.35rem; }
+[class*="st-key-chat-answer-"] td { color: var(--text); border-bottom: 1px solid var(--line); padding: 0.35rem; vertical-align: top; }
+[class*="st-key-chat-answer-"] ul, [class*="st-key-chat-answer-"] ol { padding-left: 1.3rem; }
 .chat-empty { color: var(--muted); font-size: 0.85rem; padding: 2.5rem 0.5rem; text-align: center; }
 .chat-empty b { color: var(--text); font-weight: 600; }
 
@@ -179,7 +184,7 @@ STEPS = [
     ("title", "Title"),
     ("summary", "Summary"),
     ("extract", "Extract"),
-    ("rag", "Index for chat"),
+    ("rag", "Prepare chat"),
 ]
 
 # ─── Helpers ────────────────────────────────────────────────────────────────────
@@ -392,6 +397,11 @@ if run_btn:
                 "open_questions": questions,
                 "rag_chain": rag_chain,
                 "language": language,
+                "content_source": (
+                    "Pasted transcript" if direct_transcript else
+                    f"Uploaded file: {Path(uploaded_file.name.replace(chr(92), '/')).name}" if uploaded_file is not None else
+                    source.strip()
+                ),
                 "created": datetime.now().strftime("%a, %d %b %Y"),
             }
             time.sleep(0.4)
@@ -413,7 +423,6 @@ if run_btn:
                     st.error(explain_groq_error(e))
                 if cached.get("source") == source_key and cached.get("language") == language:
                     st.info("Your transcript is saved. Click Analyse again to retry without re-transcribing.")
-                    st.download_button("Download transcript", cached["transcript"], file_name="meeting_transcript.txt")
 
 # ─── Results ────────────────────────────────────────────────────────────────────
 r = st.session_state.result
@@ -429,10 +438,22 @@ if r:
         )
         st.caption(f"Transcript source: {r.get('transcript_source', 'Whisper')}")
     with h_right:
-        st.download_button(
-            "Download transcript", r["transcript"],
-            file_name="gist_transcript.txt", use_container_width=True,
-        )
+        with st.popover("Export", use_container_width=True, icon=":material/download:"):
+            try:
+                summary_pdf = build_pdf(r, full_report=False)
+                st.download_button(
+                    "Download Summary (PDF)", summary_pdf,
+                    file_name=make_filename(r["title"], "summary", r["created"]),
+                    mime="application/pdf", use_container_width=True,
+                )
+                full_report_pdf = build_pdf(r, full_report=True)
+                st.download_button(
+                    "Download Full Report (PDF)", full_report_pdf,
+                    file_name=make_filename(r["title"], "full-report", r["created"]),
+                    mime="application/pdf", use_container_width=True,
+                )
+            except RuntimeError as exc:
+                st.error(str(exc))
 
     # Stat tiles
     words = len(r["transcript"].split())
@@ -510,13 +531,17 @@ if r:
 
             with chat_box:
                 if st.session_state.chat_history:
-                    bubbles = ""
-                    for msg in st.session_state.chat_history:
+                    for index, msg in enumerate(st.session_state.chat_history):
                         if msg["role"] == "user":
-                            bubbles += f'<div class="msg user"><span class="who">You</span><div class="bubble">{esc(msg["content"])}</div></div>'
+                            st.markdown(
+                                f'<div class="msg user"><span class="who">You</span>'
+                                f'<div class="bubble">{esc(msg["content"])}</div></div>',
+                                unsafe_allow_html=True,
+                            )
                         else:
-                            bubbles += f'<div class="msg bot"><span class="who">Gist</span><div class="bubble">{esc(msg["content"])}</div></div>'
-                    st.markdown(bubbles, unsafe_allow_html=True)
+                            with st.container(key=f"chat-answer-{index}"):
+                                st.markdown('<span class="who">Gist</span>', unsafe_allow_html=True)
+                                st.markdown(msg["content"])
                 else:
                     st.markdown(
                         '<div class="chat-empty">Ask anything about this meeting.<br>'

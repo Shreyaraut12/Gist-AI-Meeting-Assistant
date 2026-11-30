@@ -7,6 +7,7 @@ Gist turns a meeting recording or YouTube link into a transcript, a concise summ
 - Transcribes English audio locally with OpenAI Whisper (`base` by default).
 - Transcribes Hinglish through Sarvam AI.
 - Uses Groq for meeting titles, map-reduce summaries, action items, decisions, open questions, and chat.
+- Exports a concise Summary PDF or a Full Report PDF with session details and generated insights; transcripts and chat history are not included in exports.
 - Builds a per-session Chroma index with CPU Hugging Face embeddings.
 - Accepts YouTube links or uploaded audio/video files.
 - Retrieves existing public YouTube captions through Supadata first when `SUPADATA_API_KEY` is configured, then preserves the local yt-dlp/Whisper and public-caption fallbacks. Pasted transcripts remain supported.
@@ -14,11 +15,13 @@ Gist turns a meeting recording or YouTube link into a transcript, a concise summ
 
 ## Architecture
 
-`app.py` is the Streamlit entry point. `utils/audio_processor.py` downloads or accepts media, checks its limits, converts it with FFmpeg, and creates chunks. `core/transcriber.py` lazily loads the cached CPU Whisper model or sends Hinglish audio pieces to Sarvam. `core/summarize.py`, `core/extractor.py`, and `core/rag_engine.py` use the shared Groq client from `core/llm.py`. `core/vector_store.py` creates a unique in-memory Chroma collection for each app session and caches the embedding model.
+`app.py` is the Streamlit entry point. `utils/audio_processor.py` downloads or accepts media, checks its limits, converts it with FFmpeg, and creates chunks. `core/transcriber.py` lazily loads the cached CPU Whisper model or sends Hinglish audio pieces to Sarvam. `core/summarize.py`, `core/extractor.py`, and `core/rag_engine.py` use the shared Groq client from `core/llm.py`. RAG passes short transcripts directly as full context; longer transcripts use a session-isolated in-memory Chroma index with overlapping chunks and multi-facet retrieval for compound task questions. The embedding model is cached per app process.
 
 ## Tech stack
 
 Python, Streamlit, PyTorch, OpenAI Whisper, Sarvam AI, Groq, LangChain LCEL, ChromaDB, Hugging Face Sentence Transformers, yt-dlp, pydub, and FFmpeg.
+
+PDF reports are assembled in memory with ReportLab. Noto Sans Devanagari and HarfBuzz shaping support Hindi and Hinglish output.
 
 YouTube audio uses `yt-dlp[default]` (including yt-dlp-ejs) and Deno for local runs and as a fallback. When `SUPADATA_API_KEY` is configured, YouTube links first use Supadata's documented transcript endpoint in `native` mode, which retrieves existing captions only and does not trigger AI transcription. Caption segments are retained with timestamps when returned. If no key is configured, the app keeps its yt-dlp/Whisper-first behavior and tries `youtube-transcript-api` captions if download fails. Supadata transcript results are cached in memory for 24 hours (up to 256 entries), and the app caps actual Supadata retrieval requests at 20 per process per UTC day. These in-memory controls reset when Streamlit Community Cloud restarts.
 
@@ -63,6 +66,10 @@ On Linux/macOS, create the virtual environment with `python3.12 -m venv .venv`, 
 5. Community Cloud installs Python packages from `requirements.txt` and Linux packages from `packages.txt`. `app.py` is the app entry point.
 
 To check Supadata retrieval independently, set `SUPADATA_API_KEY` in the environment (or `.env`) and run `python test_supadata.py "https://www.youtube.com/watch?v=VIDEO_ID"`. The script only requests existing captions and prints transcript text; it never prints credentials.
+
+## Evaluation
+
+Optional offline and service-backed evaluation tools live in [`evaluation/`](evaluation/README.md). Their metric dependencies are isolated in `evaluation/requirements.txt` and are not installed on Streamlit Community Cloud. The evaluation guide includes independent commands for transcription, summarization, extraction, RAG configuration sweeps, and latency, with manually verified reference requirements.
 
 ## Deployment limits and privacy
 

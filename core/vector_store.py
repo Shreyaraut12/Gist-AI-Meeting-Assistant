@@ -14,12 +14,17 @@ def get_embeddings():
         model_kwargs = {"device" : 'cpu'}
     )
 
-def build_vector_store(transcript: str, session_id: str = "local") -> Chroma:
+def build_vector_store(
+    transcript: str,
+    session_id: str = "local",
+    chunk_size: int = 1000,
+    chunk_overlap: int = 180,
+) -> Chroma:
     print("Building vector Store")
 
     splitter = RecursiveCharacterTextSplitter(
-        chunk_size = 500,
-        chunk_overlap = 50
+        chunk_size=chunk_size,
+        chunk_overlap=chunk_overlap,
     )
     chunks = splitter.split_text(transcript)
 
@@ -49,7 +54,7 @@ def load_vector_store(session_id: str = "local") -> Chroma:
 
     return vector_store
 
-def get_retriever(vector_store : Chroma, k :int = 4):
+def get_retriever(vector_store: Chroma, k: int = 8):
     return vector_store.as_retriever(
         search_type = 'similarity',
         search_kwargs = {"k":k}

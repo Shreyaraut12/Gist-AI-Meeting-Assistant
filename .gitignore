@@ -32,6 +32,8 @@ temp/
 *.pdf
 reports/
 output/
+# Evaluation output can contain private meeting transcripts and generated answers.
+evaluation/results/
 
 # Local vector databases and model caches
 vector_db/

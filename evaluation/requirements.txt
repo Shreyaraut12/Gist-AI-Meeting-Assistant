@@ -1,0 +1,4 @@
+# Optional evaluation-only metrics. Install in a local evaluation environment;
+# this file is intentionally not referenced by production requirements.txt.
+jiwer>=3.0,<5
+rouge-score>=0.1.2,<1
