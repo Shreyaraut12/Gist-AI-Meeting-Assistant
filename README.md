@@ -1,82 +1,165 @@
-# Gist — AI Meeting Assistant
+# Gist - AI Meeting Assistant
 
-Gist turns a meeting recording or YouTube link into a transcript, a concise summary, action items, decisions, open questions, and a transcript-aware chat.
+**Turn a meeting recording or YouTube video into a summary, follow-ups, and a searchable conversation.**
+
+Gist takes a YouTube URL, an audio/video file, or a pasted transcript and produces a meeting title, summary, action items, decisions, and open questions. A transcript-grounded chatbot lets you ask follow-up questions without searching through the recording yourself. It is intended for meeting reviews, project handoffs, and finding owners or dates discussed in a call.
+
+**Live app:** [Streamlit Community Cloud](https://YOUR-APP-NAME.streamlit.app) — replace this placeholder with the deployed app URL.
+
+[![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Streamlit](https://img.shields.io/badge/Streamlit-app-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
+[![LangChain](https://img.shields.io/badge/LangChain-LCEL-1C3C3C)](https://www.langchain.com/)
+
+## Application preview
+
+| Preview | Screenshot |
+|:--|:--|
+| Dashboard | ![Gist dashboard](screenshots/image.png) |
+| YouTube summary | ![YouTube transcript and meeting summary](screenshots/result2.png) |
+| Meeting insights and action items | ![Action items, decisions, open questions, and transcript](screenshots/meeting-result-3.png) |
+| Transcript chat | ![RAG chatbot conversation](screenshots/meeting-result-4.png) |
+| PDF export menu | ![Summary and full report PDF export options](screenshots/result3.png) |
 
 ## Features
 
-- Transcribes English audio locally with OpenAI Whisper (`base` by default).
-- Transcribes Hinglish through Sarvam AI.
-- Uses Groq for meeting titles, map-reduce summaries, action items, decisions, open questions, and chat.
-- Exports a concise Summary PDF or a Full Report PDF with session details and generated insights; transcripts and chat history are not included in exports.
-- Builds a per-session Chroma index with CPU Hugging Face embeddings.
-- Accepts YouTube links or uploaded audio/video files.
-- Retrieves existing public YouTube captions through Supadata first when `SUPADATA_API_KEY` is configured, then preserves the local yt-dlp/Whisper and public-caption fallbacks. Pasted transcripts remain supported.
-- Limits media to 100 MB and 30 minutes and removes temporary media after transcription.
+- **YouTube videos:** Retrieves existing captions through Supadata when configured. Audio download and public-caption fallback paths remain available.
+- **Audio and video files:** Accepts uploads up to 100 MB and 30 minutes; FFmpeg converts media to mono, 16 kHz WAV before transcription.
+- **Transcript input:** Paste an existing transcript to skip media processing.
+- **Transcription:** Local CPU Whisper for the English route; Sarvam speech-to-text translation for the Hinglish route. YouTube caption retrieval prefers English or Hindi and can return another available caption language.
+- **Meeting insights:** Generates a title and a Map-Reduce summary, then extracts action items with owners and deadlines, key decisions, and open questions.
+- **Transcript chat:** Answers questions using the transcript, with broader retrieval for compound questions and a full-context path for short transcripts.
+- **PDF exports:** Downloads a Summary PDF or Full Report PDF. Exports are generated in memory and omit transcripts and chat history.
 
-## Architecture
+## System architecture
 
-`app.py` is the Streamlit entry point. `utils/audio_processor.py` downloads or accepts media, checks its limits, converts it with FFmpeg, and creates chunks. `core/transcriber.py` lazily loads the cached CPU Whisper model or sends Hinglish audio pieces to Sarvam. `core/summarize.py`, `core/extractor.py`, and `core/rag_engine.py` use the shared Groq client from `core/llm.py`. RAG passes short transcripts directly as full context; longer transcripts use a session-isolated in-memory Chroma index with overlapping chunks and multi-facet retrieval for compound task questions. The embedding model is cached per app process.
+```mermaid
+flowchart TD
+    UI[Streamlit interface]
+
+    UI --> YT[YouTube URL]
+    UI --> AV[Audio or video upload]
+    UI --> TXT[Pasted transcript]
+
+    YT -->|Key configured; native captions only| SD[Supadata transcript API]
+    SD -->|Transcript available| TRANSCRIPT[Transcript]
+    SD -->|Unavailable or not configured| YTDLP[yt-dlp audio download]
+    YTDLP -->|Download succeeds| FFMPEG[FFmpeg conversion and chunking]
+    FFMPEG --> ASR{Transcription route}
+    ASR -->|English| WHISPER[Whisper on CPU]
+    ASR -->|Hinglish| SARVAM[Sarvam speech-to-text translation]
+    WHISPER --> TRANSCRIPT
+    SARVAM --> TRANSCRIPT
+    YTDLP -->|Download fails| YTCAP[youtube-transcript-api captions]
+    YTCAP --> TRANSCRIPT
+
+    AV --> FFMPEG
+    TXT --> PIPELINE[Common transcript pipeline]
+    TRANSCRIPT --> PIPELINE
+
+    PIPELINE --> GROQ[LangChain LCEL and Groq]
+    GROQ --> TITLE[Generated title]
+    GROQ --> SUMMARY[Map-Reduce summary]
+    GROQ --> EXTRACT[Actions, decisions, and questions]
+
+    PIPELINE --> CONTEXT{Transcript length}
+    CONTEXT -->|Up to 12,000 characters| FULL[Full transcript context]
+    CONTEXT -->|Longer transcript| EMBED[Hugging Face embeddings]
+    EMBED --> CHROMA[Session-isolated ChromaDB]
+    CHROMA --> RETRIEVAL[Similarity retrieval]
+    FULL --> CHAT[Grounded chat through Groq]
+    RETRIEVAL --> CHAT
+
+    TITLE --> RESULTS[Streamlit results]
+    SUMMARY --> RESULTS
+    EXTRACT --> RESULTS
+    CHAT --> RESULTS
+    RESULTS --> PDF[In-memory Summary or Full Report PDF]
+```
+
+## Technical implementation
+
+- **Transcript-first YouTube flow:** When `SUPADATA_API_KEY` is set, Gist requests `mode=native`, which retrieves existing captions without automatically starting AI transcription. Successful transcripts are cached in memory for 24 hours, with a per-process daily request cap.
+- **Fallbacks:** If Supadata is unavailable, the app tries its existing yt-dlp audio route. When download fails, it tries public captions with `youtube-transcript-api`. Cloud access to YouTube can still be restricted.
+- **Speech recognition:** Whisper runs locally on CPU. Sarvam is called in 25-second pieces and returns an English translation for the Hinglish route.
+- **Summarization:** The transcript is split into 3,000-character chunks with 200-character overlap. Groq summarizes each chunk, then combines the partial summaries.
+- **RAG:** Short transcripts up to 12,000 characters are passed whole as context. Longer transcripts are split into 1,000-character chunks with 180-character overlap and indexed in session-isolated ChromaDB. Similarity retrieval uses top-k 8; compound task questions trigger additional deterministic searches for task, owner, and deadline context.
+- **Grounding:** The chatbot is instructed to use only transcript evidence, preserve uncertain technical terms as transcribed, and abstain when the requested information is absent.
+- **Session and resource controls:** Streamlit session state holds results and chat history. Whisper, embeddings, transcript cache, and daily usage caps use in-memory caching; they reset when the app process restarts.
+- **PDFs:** ReportLab builds PDFs in memory, with Noto Sans Devanagari and HarfBuzz shaping for Hindi/Hinglish text.
 
 ## Tech stack
 
-Python, Streamlit, PyTorch, OpenAI Whisper, Sarvam AI, Groq, LangChain LCEL, ChromaDB, Hugging Face Sentence Transformers, yt-dlp, pydub, and FFmpeg.
+| Technology | Purpose |
+|:--|:--|
+| Python 3.12 | Application runtime (recommended in the project setup) |
+| Streamlit | Web interface and session state |
+| Groq `openai/gpt-oss-20b` | Titles, summaries, extraction, and chatbot answers |
+| LangChain LCEL | Prompt and model pipelines |
+| Supadata Transcript API | Existing YouTube caption retrieval |
+| OpenAI Whisper `base` | Local CPU transcription by default |
+| Sarvam `saaras:v2.5` | Hinglish speech-to-text translation |
+| Hugging Face `all-MiniLM-L6-v2` | CPU sentence embeddings |
+| ChromaDB | Per-session vector search for longer transcripts |
+| FFmpeg and pydub | Media conversion and chunking |
+| yt-dlp and Deno | YouTube audio download fallback |
+| `youtube-transcript-api` | Public-caption fallback after a failed audio download |
+| ReportLab and HarfBuzz | In-memory PDF generation and script shaping |
 
-PDF reports are assembled in memory with ReportLab. Noto Sans Devanagari and HarfBuzz shaping support Hindi and Hinglish output.
+## Evaluation and results
 
-YouTube audio uses `yt-dlp[default]` (including yt-dlp-ejs) and Deno for local runs and as a fallback. When `SUPADATA_API_KEY` is configured, YouTube links first use Supadata's documented transcript endpoint in `native` mode, which retrieves existing captions only and does not trigger AI transcription. Caption segments are retained with timestamps when returned. If no key is configured, the app keeps its yt-dlp/Whisper-first behavior and tries `youtube-transcript-api` captions if download fails. Supadata transcript results are cached in memory for 24 hours (up to 256 entries), and the app caps actual Supadata retrieval requests at 20 per process per UTC day. These in-memory controls reset when Streamlit Community Cloud restarts.
+The repository includes independent runners for transcription, summarization, extraction, RAG, and latency. The only recorded evaluation run currently available is a four-question **synthetic RAG set**, not a benchmark of real meetings. Its manually written cases cover simple, compound, paraphrased, and unanswerable questions.
+
+| Metric | Recorded result | Scope and status |
+|:--|--:|:--|
+| Answer correctness, token-F1 proxy | 0.6205 | Mean over 3 answerable synthetic questions; not the full RAGAS metric |
+| Context precision, evidence proxy | 1.0000 | Exact annotated-evidence coverage proxy |
+| Context recall, evidence proxy | 1.0000 | Exact annotated-evidence coverage proxy |
+| Retrieval latency | 0.0577 s | Mean over 4 questions in this local run |
+| Chatbot response latency | 0.7773 s | Mean over 4 questions in this local run |
+
+The recorded RAG configuration was chunk size **1,000**, overlap **180**, and top-k **8**. The results are from four synthetic questions and should not be interpreted as accuracy on production meeting data. Context precision and recall are exact evidence phrase proxies; answer correctness is token-overlap F1. The manual review CSV is still blank for answer relevancy, faithfulness, and human hallucination review.
+
+To compare RAG configurations, use `evaluation/rag.py` with comma-separated chunk sizes, overlaps, and top-k values. Each setting issues chatbot requests, so start with a small dataset and grid. Evaluation dependencies are kept in `evaluation/requirements.txt`, outside production requirements.
+
+## Deployment challenges and solutions
+
+| Challenge | Current handling | Status |
+|:--|:--|:--|
+| Windows Application Control blocked PyTorch DLLs | The project pins CPU-only PyTorch wheels and recommends a clean project virtual environment. Application Control remains specific to the machine’s policy. | Environment-dependent |
+| Mistral API returned a 402 billing error | The current implementation uses Groq through `ChatGroq` and `GROQ_API_KEY`; no Mistral client remains. | Migrated |
+| YouTube audio downloads can return HTTP 403 on Streamlit Cloud | Supadata caption retrieval is tried first when configured; yt-dlp remains as a fallback. Cloud download restrictions can still apply. | Mitigated |
+| Public caption retrieval can fail from cloud hosts | Supadata native captions are preferred; `youtube-transcript-api` remains a fallback after audio download failure. | Mitigated for videos with accessible captions |
+| Videos have no available captions | Native mode does not trigger AI transcription. Existing audio/Whisper fallback may work, otherwise the user can paste a transcript or upload media. | Remaining limitation |
+| Streamlit Cloud has limited memory and package constraints | CPU-only PyTorch, media limits, cached models, pinned dependencies, `pyarrow<25`, and separate evaluation extras reduce pressure. CPU and memory limits still affect larger requests. | Mitigated, not eliminated |
 
 ## Local setup
 
-Recommended Python version: **3.12**. Install FFmpeg separately and make sure the `ffmpeg` executable is available on `PATH`.
+Install FFmpeg separately and make sure it is available on `PATH`. Then clone the repository and create the recommended Python 3.12 environment:
 
 ```powershell
+git clone https://github.com/Shreyaraut12/Gist-AI-Meeting-Assistant.git
+cd Gist-AI-Meeting-Assistant
+
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+Copy-Item .env.example .env
 ```
 
-Put real keys in `.env` (never commit it). Groq is required for analysis and chat. Sarvam is required only for Hinglish transcription. To use the smaller Whisper model locally, uncomment `WHISPER_MODEL=small` in `.env`; without it, the app uses `base`.
+Set your own credentials in `.env`:
 
-For YouTube caption retrieval on Streamlit Community Cloud, create a Supadata API key and set `SUPADATA_API_KEY` in `.env` or Streamlit Secrets. The app requests `mode=native` so videos without existing captions do not automatically start paid AI transcription. Supadata supports the requested language where available and reports the language returned; if it is unavailable, its API may return another available caption language.
+```dotenv
+GROQ_API_KEY=your_groq_api_key
+SARVAM_API_KEY=your_sarvam_api_key
+SUPADATA_API_KEY=your_supadata_api_key
+```
 
-Run the app:
+Groq is required for analysis and chat. Sarvam is used for the Hinglish transcription route. Supadata is recommended for YouTube caption retrieval, especially on Streamlit Cloud.
+
+Start the application:
 
 ```powershell
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-On Linux/macOS, create the virtual environment with `python3.12 -m venv .venv`, activate it, and use `python -m pip install -r requirements.txt` followed by `python -m streamlit run app.py`.
-
-## Deploy to Streamlit Community Cloud
-
-1. Push this project to a GitHub repository. Keep `.env`, `.venv`, downloaded media, and local data out of the repository; `.gitignore` covers these paths.
-2. In Streamlit Community Cloud, create an app from that repository and select `app.py` as the entry point.
-3. Select Python **3.12** in Advanced settings.
-4. Add secrets in the deployment settings:
-
-   ```toml
-   GROQ_API_KEY = "your-groq-api-key"
-   SARVAM_API_KEY = "your-sarvam-api-key"
-   SUPADATA_API_KEY = "your-supadata-api-key"
-   ```
-
-   `SARVAM_API_KEY` is needed only for Hinglish transcription. Do not put secrets in source code or commit a `secrets.toml` file.
-
-5. Community Cloud installs Python packages from `requirements.txt` and Linux packages from `packages.txt`. `app.py` is the app entry point.
-
-To check Supadata retrieval independently, set `SUPADATA_API_KEY` in the environment (or `.env`) and run `python test_supadata.py "https://www.youtube.com/watch?v=VIDEO_ID"`. The script only requests existing captions and prints transcript text; it never prints credentials.
-
-## Evaluation
-
-Optional offline and service-backed evaluation tools live in [`evaluation/`](evaluation/README.md). Their metric dependencies are isolated in `evaluation/requirements.txt` and are not installed on Streamlit Community Cloud. The evaluation guide includes independent commands for transcription, summarization, extraction, RAG configuration sweeps, and latency, with manually verified reference requirements.
-
-## Deployment limits and privacy
-
-- Whisper and the embedding model run on CPU. The first request downloads model weights; cold starts and longer meetings can be slow on free resources.
-- Meeting media is limited to 100 MB and 30 minutes. Temporary media is removed after transcription. Chroma indexes are in memory and are isolated per Streamlit session; they do not survive a server restart.
-- Per-session limits allow three analysis attempts and ten chat questions. Shared in-memory caps allow twenty analyses and one hundred chat questions per app process per UTC day. The shared caps reset if Community Cloud restarts the process, and there is no login or durable abuse prevention; public deployments should not be treated as a secure or durable service.
-- YouTube and Supadata may restrict particular videos; Supadata can process only publicly accessible content that you are authorized to access and process. It cannot retrieve captions where none exist in native mode. If Supadata captions are unavailable, the app falls back to the existing audio/Whisper and `youtube-transcript-api` paths; if those are also blocked, paste a transcript or upload audio/video.
-- Supadata API keys, free-tier credit availability, and provider rate limits are managed by Supadata. The app's 20-request daily cap and transcript cache are in-memory safeguards, not durable abuse prevention; both reset after a process restart. The native endpoint costs one credit per successful existing transcript according to Supadata's current pricing; verify current plan quotas in its dashboard.
-- Groq and Sarvam have their own quotas and availability limits. Their APIs may reject requests when an account reaches its applicable limits.
-- Community Cloud has limited RAM and CPU. Very long, noisy, or high-resolution media may still fail despite the app's limits.
+```
